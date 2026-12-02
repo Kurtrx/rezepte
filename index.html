@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Rezepte">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#faf7f2">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>Meine Rezepte</title>
+<style>
+  :root { --bg:#faf7f2; --card:#fff; --text:#2b2b2b; --accent:#c8553d; --muted:#8a8178; --line:#e8e1d8; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:-apple-system, system-ui, sans-serif; background:var(--bg); color:var(--text);
+         padding: env(safe-area-inset-top) 0 calc(90px + env(safe-area-inset-bottom)); }
+  header { padding:16px 16px 8px; position:sticky; top:0; background:var(--bg); z-index:5; }
+  .top { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
+  h1 { margin:0; font-size:26px; }
+  .icon-btn { border:1px solid var(--line); background:#fff; border-radius:10px; font-size:18px; padding:6px 10px; }
+  input, select, textarea, button { font:inherit; }
+  input[type=search] { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:#fff; }
+  .chips { display:flex; gap:8px; overflow-x:auto; padding:10px 0 4px; }
+  .chip { flex:none; padding:6px 14px; border-radius:999px; border:1px solid var(--line); background:#fff; color:var(--text); }
+  .chip.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+  main { padding:8px 16px; display:grid; gap:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; }
+  .card summary { cursor:pointer; list-style:none; }
+  .card summary::-webkit-details-marker { display:none; }
+  .title { font-weight:600; font-size:18px; }
+  .cat { color:var(--muted); font-size:13px; margin-top:2px; }
+  .card h3 { font-size:14px; margin:14px 0 4px; color:var(--accent); }
+  .card ul, .card ol { margin:0; padding-left:20px; }
+  .card li { margin:3px 0; }
+  .actions { display:flex; gap:8px; margin-top:14px; flex-wrap:wrap; }
+  .btn { padding:8px 14px; border-radius:10px; border:1px solid var(--line); background:#fff; }
+  .btn.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .btn.danger { color:#b00020; }
+  .empty { text-align:center; color:var(--muted); padding:40px 0; }
+  #fab { position:fixed; right:18px; bottom:calc(18px + env(safe-area-inset-bottom)); width:58px; height:58px;
+         border-radius:50%; border:none; background:var(--accent); color:#fff; font-size:32px; box-shadow:0 4px 12px rgba(0,0,0,.25); }
+  dialog { width:min(560px, 94vw); border:none; border-radius:16px; padding:18px; }
+  dialog::backdrop { background:rgba(0,0,0,.4); }
+  dialog p { color:var(--muted); font-size:14px; line-height:1.4; }
+  label { display:block; font-size:13px; color:var(--muted); margin:12px 0 4px; }
+  dialog input[type=text], dialog select, dialog textarea { width:100%; padding:10px; border:1px solid var(--line); border-radius:10px; }
+  textarea { min-height:100px; resize:vertical; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="top">
+    <h1>🍳 Meine Rezepte</h1>
+    <button class="icon-btn" id="backupBtn" aria-label="Sicherung">💾</button>
+  </div>
+  <input type="search" id="search" placeholder="Rezept oder Zutat suchen …">
+  <div class="chips" id="chips"></div>
+</header>
+
+<main id="list"></main>
+<button id="fab" aria-label="Rezept hinzufügen">+</button>
+
+<!-- Rezept anlegen / bearbeiten -->
+<dialog id="dlg">
+  <form method="dialog" id="form">
+    <h2 id="dlgTitle" style="margin:0">Neues Rezept</h2>
+
+    <label for="fTitle">Titel</label>
+    <input type="text" id="fTitle" required>
+
+    <label for="fCat">Kategorie</label>
+    <select id="fCat"></select>
+    <input type="text" id="fNewCat" placeholder="… oder neue Kategorie eingeben" style="margin-top:6px">
+
+    <label for="fIng">Zutaten (eine pro Zeile)</label>
+    <textarea id="fIng"></textarea>
+
+    <label for="fSteps">Zubereitung (ein Schritt pro Zeile)</label>
+    <textarea id="fSteps"></textarea>
+
+    <div class="actions">
+      <button type="submit" class="btn primary">Speichern</button>
+      <button type="button" class="btn" id="cancel">Abbrechen</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Sicherung -->
+<dialog id="dlgBackup">
+  <h2 style="margin:0">Sicherung</h2>
+  <p>Deine Rezepte liegen nur auf diesem Gerät. Speichere ab und zu eine Sicherung, z. B. in der Dateien-App oder in iCloud Drive, damit nichts verloren geht.</p>
+  <div class="actions">
+    <button class="btn primary" id="exportBtn">Sicherung speichern</button>
+    <button class="btn" id="importBtn">Sicherung laden</button>
+    <button class="btn" id="closeBackup">Schließen</button>
+  </div>
+  <input type="file" id="importFile" accept=".json,application/json" hidden>
+</dialog>
+
+<script>
+const KEY = 'rezepte-v1';
+const DEFAULTS = { recipes: [], categories: ['Frühstück', 'Hauptgericht', 'Dessert'] };
+
+function load() {
+  try {
+    const d = JSON.parse(localStorage.getItem(KEY));
+    if (d && Array.isArray(d.recipes) && Array.isArray(d.categories)) return d;
+  } catch (e) {}
+  return structuredClone(DEFAULTS);
+}
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(data)); }
+  catch (e) { alert('Speichern nicht möglich. Ist der Speicher voll oder der private Modus aktiv?'); }
+}
+
+let data = load();
+let activeCat = 'Alle';
+let editingId = null;
+
+const $ = id => document.getElementById(id);
+const lines = text => text.split('\n').map(s => s.trim()).filter(Boolean);
+
+function el(tag, props = {}, children = []) {
+  const e = document.createElement(tag);
+  Object.assign(e, props);
+  children.forEach(c => e.append(c));
+  return e;
+}
+
+function renderChips() {
+  const box = $('chips');
+  box.replaceChildren();
+  ['Alle', ...data.categories].forEach(name => {
+    const b = el('button', { className: 'chip' + (name === activeCat ? ' active' : ''), textContent: name });
+    b.onclick = () => { activeCat = name; render(); };
+    box.append(b);
+  });
+}
+
+function renderList() {
+  const q = $('search').value.trim().toLowerCase();
+  const list = $('list');
+  list.replaceChildren();
+
+  const shown = data.recipes.filter(r =>
+    (activeCat === 'Alle' || r.category === activeCat) &&
+    (!q || (r.title + ' ' + r.ingredients.join(' ')).toLowerCase().includes(q))
+  );
+
+  if (!shown.length) {
+    list.append(el('div', { className: 'empty', textContent: 'Noch keine Rezepte hier. Tippe auf +' }));
+    return;
+  }
+
+  shown.forEach(r => {
+    const card = el('details', { className: 'card' }, [
+      el('summary', {}, [
+        el('div', { className: 'title', textContent: r.title }),
+        el('div', { className: 'cat', textContent: r.category })
+      ]),
+      el('h3', { textContent: 'Zutaten' }),
+      el('ul', {}, r.ingredients.map(i => el('li', { textContent: i }))),
+      el('h3', { textContent: 'Zubereitung' }),
+      el('ol', {}, r.steps.map(s => el('li', { textContent: s })))
+    ]);
+    const edit = el('button', { className: 'btn', textContent: 'Bearbeiten' });
+    edit.onclick = () => openForm(r);
+    const del = el('button', { className: 'btn danger', textContent: 'Löschen' });
+    del.onclick = () => {
+      if (confirm('„' + r.title + '“ wirklich löschen?')) {
+        data.recipes = data.recipes.filter(x => x.id !== r.id);
+        save(); render();
+      }
+    };
+    card.append(el('div', { className: 'actions' }, [edit, del]));
+    list.append(card);
+  });
+}
+
+function render() { renderChips(); renderList(); }
+
+function openForm(recipe) {
+  editingId = recipe ? recipe.id : null;
+  $('dlgTitle').textContent = recipe ? 'Rezept bearbeiten' : 'Neues Rezept';
+  $('fTitle').value = recipe ? recipe.title : '';
+  $('fIng').value = recipe ? recipe.ingredients.join('\n') : '';
+  $('fSteps').value = recipe ? recipe.steps.join('\n') : '';
+  $('fNewCat').value = '';
+  const sel = $('fCat');
+  sel.replaceChildren(...data.categories.map(c => el('option', { value: c, textContent: c })));
+  sel.value = recipe ? recipe.category : (activeCat !== 'Alle' ? activeCat : data.categories[0]);
+  $('dlg').showModal();
+}
+
+$('fab').onclick = () => openForm(null);
+$('cancel').onclick = () => $('dlg').close();
+$('search').oninput = renderList;
+
+$('form').onsubmit = () => {
+  const newCat = $('fNewCat').value.trim();
+  let category = $('fCat').value;
+  if (newCat) {
+    category = newCat;
+    if (!data.categories.includes(newCat)) data.categories.push(newCat);
+  }
+  const rec = {
+    id: editingId || Date.now().toString(36),
+    title: $('fTitle').value.trim(),
+    category,
+    ingredients: lines($('fIng').value),
+    steps: lines($('fSteps').value)
+  };
+  const i = data.recipes.findIndex(r => r.id === rec.id);
+  if (i >= 0) data.recipes[i] = rec; else data.recipes.push(rec);
+  save(); render();
+};
+
+/* ---------- Sicherung ---------- */
+$('backupBtn').onclick = () => $('dlgBackup').showModal();
+$('closeBackup').onclick = () => $('dlgBackup').close();
+
+$('exportBtn').onclick = async () => {
+  const name = 'rezepte-' + new Date().toISOString().slice(0, 10) + '.json';
+  const file = new File([JSON.stringify(data, null, 2)], name, { type: 'application/json' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: 'Rezepte-Sicherung' }); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const url = URL.createObjectURL(file);
+  const a = el('a', { href: url, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+$('importBtn').onclick = () => $('importFile').click();
+
+$('importFile').onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  try {
+    const imp = JSON.parse(await f.text());
+    if (!imp || !Array.isArray(imp.recipes) || !Array.isArray(imp.categories)) throw new Error('format');
+    const clean = {
+      categories: imp.categories.map(String),
+      recipes: imp.recipes.map(r => ({
+        id: String(r.id || Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
+        title: String(r.title || 'Ohne Titel'),
+        category: String(r.category || 'Sonstiges'),
+        ingredients: (Array.isArray(r.ingredients) ? r.ingredients : []).map(String),
+        steps: (Array.isArray(r.steps) ? r.steps : []).map(String)
+      }))
+    };
+    clean.recipes.forEach(r => { if (!clean.categories.includes(r.category)) clean.categories.push(r.category); });
+    if (!confirm(clean.recipes.length + ' Rezepte laden? Die Rezepte auf diesem Gerät werden dabei ersetzt.')) return;
+    data = clean; activeCat = 'Alle';
+    save(); render();
+    $('dlgBackup').close();
+  } catch (err) {
+    alert('Diese Datei ist keine gültige Rezept-Sicherung.');
+  } finally {
+    e.target.value = '';
+  }
+};
+
+/* ---------- Start ---------- */
+render();
+
+// Browser bitten, den Speicher nicht automatisch zu leeren
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+// Offline-Modus
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+</script>
+</body>
+</html>
