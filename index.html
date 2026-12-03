@@ -80,6 +80,17 @@
   .ing-row .qty { flex:0 0 32%; min-width:0; }
   .ing-row .name { flex:1; min-width:0; }
   .ing-row .x { flex:none; padding:8px 12px; }
+
+  /* Tags */
+  .tags { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  .tag { display:inline-flex; align-items:center; gap:2px; padding:3px 10px; border-radius:999px; border:1px solid transparent;
+         background:#f3ece3; color:#6b5f54; font-size:13px; }
+  .tags.editable { margin-top:0; }
+  .tags.editable .tag { background:var(--accent); color:#fff; font-size:14px; padding:4px 4px 4px 12px; }
+  .tag .tx { background:none; border:none; color:inherit; font-size:18px; line-height:1; padding:0 6px; }
+  .tags.suggest .tag { background:#fff; border:1px dashed var(--muted); color:var(--text); font-size:14px; padding:5px 12px; }
+  .tag-add { display:flex; gap:6px; margin-top:8px; }
+  .tag-add input { flex:1; min-width:0; }
 </style>
 </head>
 <body>
@@ -110,9 +121,13 @@
     <label for="fTitle">Titel</label>
     <input type="text" id="fTitle" required>
 
-    <label for="fCat">Kategorie</label>
-    <select id="fCat"></select>
-    <input type="text" id="fNewCat" placeholder="… oder neue Kategorie eingeben" style="margin-top:6px">
+    <label for="fTagInput">Tags (z. B. Hauptgericht, Italienisch, vegetarisch)</label>
+    <div id="fTags" class="tags editable"></div>
+    <div class="tag-add">
+      <input type="text" id="fTagInput" placeholder="Tag eingeben und Enter drücken" enterkeyhint="done">
+      <button type="button" class="btn" id="addTag" aria-label="Tag hinzufügen">+</button>
+    </div>
+    <div id="fTagSuggest" class="tags suggest"></div>
 
     <label for="fServ">Für wie viele Portionen trägst du die Mengen ein?</label>
     <input type="number" id="fServ" min="1" max="99" step="1" inputmode="numeric" required placeholder="z. B. 4">
@@ -170,6 +185,28 @@ function el(tag, props = {}, children = []) {
 
 /* ---------- Daten ---------- */
 
+function tagKey(t) { return String(t).trim().toLowerCase(); }
+
+// Tags säubern: ohne Leerzeichen am Rand, ohne Doppelte (Groß-/Kleinschreibung egal)
+function cleanTags(arr) {
+  const seen = new Set(), out = [];
+  arr.forEach(t => {
+    t = String(t).trim().slice(0, 30);
+    const k = tagKey(t);
+    if (k && !seen.has(k)) { seen.add(k); out.push(t); }
+  });
+  return out;
+}
+
+// data.categories ist die Liste aller bekannten Tags (der Name stammt aus älteren Versionen
+// und bleibt, damit alte Sicherungen weiter passen). Alle Tags der Rezepte gehören dazu.
+function syncKnown(d) {
+  d.recipes.forEach(r => r.tags.forEach(t => {
+    if (!d.categories.some(c => tagKey(c) === tagKey(t))) d.categories.push(t);
+  }));
+  return d;
+}
+
 // Gibt '' für leer, die bereinigte Adresse für gültig und null für ungültig zurück
 function normalizeUrl(s) {
   s = String(s || '').trim();
@@ -192,7 +229,8 @@ function normalizeRecipe(r) {
   return {
     id: String(r.id || Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
     title: String(r.title || 'Ohne Titel'),
-    category: String(r.category || 'Sonstiges'),
+    // ältere Rezepte hatten genau eine Kategorie: sie wird zum ersten Tag
+    tags: cleanTags(Array.isArray(r.tags) ? r.tags : (r.category ? [r.category] : [])),
     servings: sv > 0 && sv <= 99 ? sv : null,
     link: normalizeUrl(r.link) || '',
     ingredients,
@@ -205,7 +243,7 @@ function load() {
   try {
     const d = JSON.parse(localStorage.getItem(KEY));
     if (d && Array.isArray(d.recipes) && Array.isArray(d.categories)) {
-      return { categories: d.categories.map(String), recipes: d.recipes.map(normalizeRecipe) };
+      return syncKnown({ categories: d.categories.map(String), recipes: d.recipes.map(normalizeRecipe) });
     }
   } catch (e) {}
   return structuredClone(DEFAULTS);
@@ -228,7 +266,8 @@ function savePantry() {
 
 let data = load();
 let pantry = new Set(loadPantry());
-let activeCat = 'Alle';
+const activeTags = new Set(); // ausgewählte Filter-Tags (kleingeschrieben)
+let formTags = [];
 let editingId = null;
 let currentImage = null;
 let detailId = null;
@@ -306,12 +345,40 @@ function pantryMatches() {
 
 /* ---------- Liste ---------- */
 
+// Alle bekannten Tags: zuerst die Reihenfolge der Liste, dann neu hinzugekommene
+function knownTags() {
+  const seen = new Map();
+  [...data.categories, ...data.recipes.flatMap(r => r.tags)].forEach(t => {
+    const k = tagKey(t);
+    if (k && !seen.has(k)) seen.set(k, t);
+  });
+  return [...seen.values()];
+}
+
+// Nur Tags, die mindestens ein Rezept hat (für die Filterleiste)
+function usedTags() {
+  const used = new Set(data.recipes.flatMap(r => r.tags.map(tagKey)));
+  return knownTags().filter(t => used.has(tagKey(t)));
+}
+
+function tagPills(tags) {
+  return el('div', { className: 'tags' }, tags.map(t => el('span', { className: 'tag', textContent: t })));
+}
+
 function renderChips() {
   const box = $('chips');
   box.replaceChildren();
-  ['Alle', ...data.categories].forEach(name => {
-    const b = el('button', { className: 'chip' + (name === activeCat ? ' active' : ''), textContent: name });
-    b.onclick = () => { activeCat = name; render(); };
+  const used = usedTags();
+  const usedKeys = new Set(used.map(tagKey));
+  [...activeTags].forEach(k => { if (!usedKeys.has(k)) activeTags.delete(k); }); // Filter, den es nicht mehr gibt
+
+  const all = el('button', { className: 'chip' + (activeTags.size === 0 ? ' active' : ''), textContent: 'Alle' });
+  all.onclick = () => { activeTags.clear(); render(); };
+  box.append(all);
+  used.forEach(name => {
+    const k = tagKey(name);
+    const b = el('button', { className: 'chip' + (activeTags.has(k) ? ' active' : ''), textContent: name });
+    b.onclick = () => { if (activeTags.has(k)) activeTags.delete(k); else activeTags.add(k); render(); };
     box.append(b);
   });
 }
@@ -323,13 +390,16 @@ function renderList() {
   const list = $('list');
   list.replaceChildren();
 
-  const shown = data.recipes.filter(r =>
-    (activeCat === 'Alle' || r.category === activeCat) &&
-    (!q || (r.title + ' ' + r.ingredients.map(i => i.name).join(' ')).toLowerCase().includes(q))
-  );
+  // Mehrere ausgewählte Tags: das Rezept muss alle haben (z. B. Hauptgericht UND Italienisch)
+  const shown = data.recipes.filter(r => {
+    const keys = r.tags.map(tagKey);
+    return [...activeTags].every(k => keys.includes(k)) &&
+      (!q || (r.title + ' ' + r.tags.join(' ') + ' ' + r.ingredients.map(i => i.name).join(' ')).toLowerCase().includes(q));
+  });
 
   if (!shown.length) {
-    list.append(el('div', { className: 'empty', textContent: 'Noch keine Rezepte hier. Tippe auf +' }));
+    const filtered = activeTags.size || q;
+    list.append(el('div', { className: 'empty', textContent: filtered ? 'Kein Rezept passt zu dieser Auswahl.' : 'Noch keine Rezepte hier. Tippe auf +' }));
     return;
   }
 
@@ -339,7 +409,8 @@ function renderList() {
         ...(isImg(r.image) ? [el('img', { className: 'thumb', src: r.image, alt: '' })] : []),
         el('div', { className: 'summary-text' }, [
           el('div', { className: 'title', textContent: r.title }),
-          el('div', { className: 'cat', textContent: r.category + (r.servings ? ' · ' + r.servings + ' Portionen' : '') })
+          ...(r.servings ? [el('div', { className: 'cat', textContent: r.servings + ' Portionen' })] : []),
+          ...(r.tags.length ? [tagPills(r.tags)] : [])
         ])
       ])
     ]);
@@ -400,7 +471,7 @@ function renderDetail(r) {
 
   if (isImg(r.image)) box.append(el('img', { className: 'photo', src: r.image, alt: r.title }));
   box.append(el('h2', { className: 'big', textContent: r.title }));
-  box.append(el('div', { className: 'cat', textContent: r.category }));
+  if (r.tags.length) box.append(tagPills(r.tags));
 
   if (r.link) {
     let host = r.link;
@@ -563,7 +634,9 @@ function openForm(recipe) {
   $('fServ').value = recipe && recipe.servings ? recipe.servings : '';
   $('fSteps').value = recipe ? recipe.steps.join('\n') : '';
   $('fLink').value = recipe ? recipe.link : '';
-  $('fNewCat').value = '';
+  // Neues Rezept: aktuell gefilterte Tags gleich vorauswählen
+  formTags = recipe ? [...recipe.tags] : knownTags().filter(t => activeTags.has(tagKey(t)));
+  $('fTagInput').value = '';
 
   $('fIngRows').replaceChildren();
   if (recipe) recipe.ingredients.forEach(i => addIngRow(i.qty, i.name));
@@ -573,11 +646,51 @@ function openForm(recipe) {
   $('fPhoto').value = '';
   updatePreview();
 
-  const sel = $('fCat');
-  sel.replaceChildren(...data.categories.map(c => el('option', { value: c, textContent: c })));
-  sel.value = recipe ? recipe.category : (activeCat !== 'Alle' ? activeCat : data.categories[0]);
+  renderFormTags();
   $('dlg').showModal();
 }
+
+function renderFormTags() {
+  $('fTags').replaceChildren(...formTags.map(t => {
+    const x = el('button', { type: 'button', className: 'tx', textContent: '×' });
+    x.setAttribute('aria-label', t + ' entfernen');
+    x.onclick = () => { formTags = formTags.filter(f => f !== t); renderFormTags(); };
+    return el('span', { className: 'tag' }, [document.createTextNode(t), x]);
+  }));
+  const have = new Set(formTags.map(tagKey));
+  $('fTagSuggest').replaceChildren(...knownTags().filter(t => !have.has(tagKey(t))).map(t => {
+    const b = el('button', { type: 'button', className: 'tag', textContent: '+ ' + t });
+    b.onclick = () => addFormTag(t);
+    return b;
+  }));
+}
+
+// Nimmt einen oder mehrere (mit Komma getrennte) Tags auf; vorhandene Schreibweise wird übernommen
+function addFormTag(raw) {
+  const known = knownTags();
+  String(raw).split(',').forEach(part => {
+    let t = part.trim().slice(0, 30);
+    if (!t) return;
+    const k = tagKey(t);
+    const existing = known.find(x => tagKey(x) === k);
+    if (existing) t = existing;
+    if (!formTags.some(f => tagKey(f) === k)) formTags.push(t);
+  });
+  renderFormTags();
+}
+
+$('fTagInput').onkeydown = e => {
+  if (e.key === 'Enter' || e.key === ',') {
+    e.preventDefault(); // Enter soll nicht das ganze Formular abschicken
+    addFormTag(e.target.value);
+    e.target.value = '';
+  }
+};
+$('addTag').onclick = () => {
+  addFormTag($('fTagInput').value);
+  $('fTagInput').value = '';
+  $('fTagInput').focus();
+};
 
 $('fab').onclick = () => openForm(null);
 $('cancel').onclick = () => $('dlg').close();
@@ -598,17 +711,16 @@ $('form').onsubmit = e => {
     return;
   }
 
+  // Text, der im Tag-Feld noch nicht bestätigt wurde, nicht verlieren
+  addFormTag($('fTagInput').value);
+  $('fTagInput').value = '';
+
   const backup = JSON.stringify(data);
-  const newCat = $('fNewCat').value.trim();
-  let category = $('fCat').value;
-  if (newCat) {
-    category = newCat;
-    if (!data.categories.includes(newCat)) data.categories.push(newCat);
-  }
+  formTags.forEach(t => { if (!data.categories.some(c => tagKey(c) === tagKey(t))) data.categories.push(t); });
   const rec = {
     id: editingId || Date.now().toString(36),
     title: $('fTitle').value.trim(),
-    category,
+    tags: [...formTags],
     servings: parseInt($('fServ').value, 10),
     link,
     ingredients,
@@ -709,11 +821,10 @@ $('importFile').onchange = async e => {
   try {
     const imp = JSON.parse(await f.text());
     if (!imp || !Array.isArray(imp.recipes) || !Array.isArray(imp.categories)) throw new Error('format');
-    const clean = { categories: imp.categories.map(String), recipes: imp.recipes.map(normalizeRecipe) };
-    clean.recipes.forEach(r => { if (!clean.categories.includes(r.category)) clean.categories.push(r.category); });
+    const clean = syncKnown({ categories: imp.categories.map(String), recipes: imp.recipes.map(normalizeRecipe) });
     if (!confirm(clean.recipes.length + ' Rezepte laden? Die Rezepte auf diesem Gerät werden dabei ersetzt.')) return;
     const prev = data;
-    data = clean; activeCat = 'Alle';
+    data = clean; activeTags.clear();
     if (!save()) { data = prev; render(); return; }
     render();
     $('dlgBackup').close();
